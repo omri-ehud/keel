@@ -1,4 +1,4 @@
-# For a fork: once a week, looks for commits in the repo it was forked
+# For a fork: once a day, looks for commits in the repo it was forked
 # from that it doesn't have yet, and opens a pull request with them. It
 # never merges. Nothing changes here, or in an app on this fork, until
 # someone merges it and then runs the app's own `node tools/keel-sync.js`.
@@ -14,7 +14,7 @@ name: Upstream changes
 
 on:
   schedule:
-    - cron: "17 6 * * 0"
+    - cron: "17 4 * * *"
   workflow_dispatch:
 
 permissions:
