@@ -1,0 +1,67 @@
+# For a fork: once a week, looks for commits in the repo it was forked
+# from that it doesn't have yet, and opens a pull request with them. It
+# never merges. Nothing changes here, or in an app on this fork, until
+# someone merges it and then runs the app's own `node tools/keel-sync.js`.
+#
+# The pull request comes straight from the original's main, so commits that
+# land there while it's open join it by themselves. Closing it says no to
+# what it held: the next one opens only when there's something newer.
+#
+# It needs Settings → Actions → General → "Allow GitHub Actions to create
+# and approve pull requests". GitHub pauses a schedule after 60 days with
+# no activity in the repo; the Actions page turns it on again.
+name: Upstream changes
+
+on:
+  schedule:
+    - cron: "17 6 * * 0"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pull-requests: write
+
+concurrency:
+  group: upstream
+
+jobs:
+  check:
+    if: github.event.repository.fork
+    runs-on: ubuntu-latest
+    steps:
+      - name: Look for commits this fork doesn't have
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          BASE: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          read -r UP BRANCH < <(gh api "repos/$REPO" --jq '.parent | .full_name + " " + .default_branch')
+          HEAD="${UP%%/*}:$BRANCH"
+
+          gh api "repos/$REPO/compare/$BASE...$HEAD" > compare.json
+          NEW=$(jq .ahead_by compare.json)
+          if [ "$NEW" = 0 ]; then echo "Nothing new in $UP."; exit 0; fi
+
+          OPEN=$(gh api "repos/$REPO/pulls?state=open&head=$HEAD" --jq '.[0].html_url // empty')
+          if [ -n "$OPEN" ]; then echo "$NEW new commits, already in $OPEN"; exit 0; fi
+
+          LATEST=$(gh api "repos/$UP/commits/$BRANCH" --jq .sha)
+          REFUSED=$(gh api "repos/$REPO/pulls?state=closed&head=$HEAD&sort=created&direction=desc&per_page=1" --jq '.[0] | select(.merged_at == null) | .head.sha // empty')
+          if [ "$REFUSED" = "$LATEST" ]; then echo "The last request held all of this and was closed."; exit 0; fi
+
+          # Commit titles are other people's text: a code block, so nothing in
+          # them is a link or notifies anyone.
+          {
+            echo "$UP has $NEW commits this fork doesn't. Merging brings them in; closing this skips them until there's something newer."
+            echo
+            echo '```'
+            jq -r '.commits | reverse | .[:40][] | .sha[:7] + " " + (.commit.message | split("\n")[0])' compare.json | tr -d '`'
+            echo '```'
+            echo
+            echo "An app gets them only when its own files are synced after this is merged."
+          } > body.md
+          if ! gh api "repos/$REPO/pulls" -f title="Update from $UP" -f head="$HEAD" -f base="$BASE" -F body=@body.md --jq .html_url; then
+            echo "::error::Couldn't open the pull request. Check that Settings → Actions → General allows GitHub Actions to create pull requests."
+            exit 1
+          fi
